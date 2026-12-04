@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Base de datos local y salidas generadas en tiempo de ejecución
+vellor.db
+*.db-journal
+*.db-wal
+receipts/*.txt
+receipts/*.csv
+
+# Sistema operativo
+Thumbs.db
+.DS_Store
