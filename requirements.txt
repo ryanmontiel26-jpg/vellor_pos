@@ -1,10 +1,10 @@
 # Vellor POS - Requisitos del Sistema
 # ------------------------------------
-# La aplicación funciona 100% con la biblioteca estándar de Python 3.10+:
-# - sqlite3 (base de datos relacional integrada con transacciones ACID)
-# - tkinter / ttk (interfaz gráfica de escritorio con soporte HiDPI)
-# - dataclasses, typing, datetime, csv, ctypes (utilidades integradas)
-# - unittest (ejecución de pruebas unitarias)
+# Núcleo en biblioteca estándar de Python 3.10+:
+# - sqlite3, tkinter / ttk, dataclasses, typing, datetime, csv, textwrap, ctypes, unittest
+
+# Gráficas y analítica embebida en Tkinter:
+matplotlib>=3.8.0
 
 # Dependencia opcional para desarrollo/pruebas:
 pytest>=8.0.0

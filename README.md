@@ -9,38 +9,44 @@ Prototipo funcional y modular de escritorio para Punto de Venta (POS) y control 
 
 ```
 vellor_pos/
-├── config.py                 # Constantes del sistema, datos de sucursal y umbrales de stock
-├── requirements.txt          # Dependencias (100% biblioteca estándar de Python 3.10+)
+├── config.py                 # Constantes del sistema, familias olfativas y reglas a meses
+├── requirements.txt          # Dependencias (biblioteca estándar + matplotlib para analítica)
 ├── main.py                   # Punto de entrada principal (GUI HiDPI y flag --cli)
 ├── cli_demo.py               # Interfaz de línea de comandos y demostración automática
 ├── database/
 │   ├── connection.py         # Conexiones SQLite y gestor de transacciones ACID
 │   ├── schema.sql            # Esquema relacional con claves foráneas y restricciones CHECK
-│   └── db_init.py            # Creación de tablas y carga inicial de catálogo
+│   └── db_init.py            # Creación de tablas, migraciones seguras y catálogo inicial
 ├── models/
 │   ├── product.py            # Modelos de dominio: Product, ProductType, FootwearSize
 │   ├── discount.py           # Reglas de descuento: VOLUME_ML, BULK_UNITS, ORDER_PROMO
-│   └── sale.py               # CartItem, Sale, SaleItem, PaymentMethod
+│   ├── sale.py               # CartItem, Sale, SaleItem, PaymentMethod
+│   └── credit.py             # CreditAccount, CreditMovement, CreditStatus, CreditActionType
 ├── repositories/
-│   ├── product_repository.py # Consultas, altas, verificación y reabastecimiento
-│   └── sales_repository.py   # Registro atómico de ventas, prevención de sobreventa y corte
+│   ├── product_repository.py # Consultas, altas, edición de precios y reabastecimiento
+│   ├── sales_repository.py   # Registro atómico de ventas, analítica y prevención de sobreventa
+│   └── credit_repository.py  # Gestión de cuentas a crédito e historial de movimientos
 ├── services/
-│   ├── pricing_service.py    # Descuentos por volumen, multi-par y cupones promocionales
-│   ├── inventory_service.py  # Validación de existencias en vivo y alertas de stock bajo
-│   ├── pos_service.py        # Gestión de carrito, cobro y generación de tickets
-│   └── reporting_service.py  # Métricas diarias y exportación a CSV
+│   ├── pricing_service.py    # Descuentos por volumen, cupones y recargo +15% a meses
+│   ├── inventory_service.py  # Validación de existencias, edición de precios y alertas
+│   ├── pos_service.py        # Carrito, cobro, ajuste de texto y exportación de tickets
+│   ├── credit_service.py     # Abonos, cargos/descuentos y auditoría de cuentas a crédito
+│   └── reporting_service.py  # Métricas diarias, datos de gráficas y exportación a CSV
 ├── ui/
 │   ├── theme.py              # Soporte HiDPI para Windows, paleta minimalista y tarjetas limpias
-│   ├── receipt_modal.py      # Ventana modal con vista previa del ticket
-│   ├── pos_view.py           # Pestaña Punto de Venta: catálogo, variantes, carrito y cobro
-│   ├── inventory_view.py     # Pestaña Inventario: existencias, alertas, alta y reabastecimiento
-│   ├── reports_view.py       # Pestaña Corte Diario: KPIs, historial y exportación CSV
+│   ├── receipt_modal.py      # Vista previa, copiado y descarga de tickets (.txt)
+│   ├── pos_view.py           # Pestaña Punto de Venta: productos, familia olfativa, carrito y cobro
+│   ├── inventory_view.py     # Pestaña Inventario: altas, edición de precios y reabastecimiento
+│   ├── credit_view.py        # Pestaña Créditos y Abonos con historial de movimientos
+│   ├── reports_view.py       # Pestaña Analítica (matplotlib), historial y descarga de tickets
 │   └── app.py                # Ventana principal con navegación sincronizada
 ├── tests/
-│   ├── test_inventory_atomic.py   # Deducción atómica, bloqueos y rollback automático
-│   ├── test_pricing_discounts.py  # Niveles de decants, calzado y cupones
-│   ├── test_pos_flow.py           # Flujo completo de venta, validaciones y ticket
-│   └── test_reporting.py          # Resumen diario y exportación CSV
+│   ├── test_inventory_atomic.py      # Deducción atómica, edición de precios y rollback
+│   ├── test_pricing_discounts.py     # Niveles de decants, calzado y cupones
+│   ├── test_payment_installments.py  # Pago a meses (> $500 MXN, +15%, máx. 3 meses)
+│   ├── test_credit_and_analytics.py  # Créditos con auditoría, familia olfativa y analítica
+│   ├── test_pos_flow.py              # Flujo de venta, ajuste de texto y descarga de tickets
+│   └── test_reporting.py             # Resumen diario y exportación CSV
 └── receipts/                 # Carpeta de salida para tickets (.txt) y reportes (.csv)
 ```
 
@@ -66,6 +72,11 @@ vellor_pos/
    - **Regla de compra mínima:** El pago a meses solo se habilita para compras estrictamente mayores a **$500.00 MXN**.
    - **Plazo máximo:** **1, 2 o 3 meses**.
    - **Recargo automático (+15%):** Al elegir pago a meses se suma automáticamente un recargo del 15% sobre el total base y se calcula la mensualidad exacta en el ticket y en SQLite.
+6. **Familias Olfativas, Edición de Precios, Créditos y Analítica:**
+   - **Familias olfativas:** Filtrado y registro por familia olfativa (*Amaderada*, *Ámbar / Oriental*, *Fresca / Cítrica*, *Gourmand*, *Floral*, *Cuero*, etc., o *N/A* en calzado).
+   - **Edición de precios:** Sub-pestaña dedicada en **Inventario y Altas** con validación numérica y actualización inmediata en el POS sin alterar ventas pasadas.
+   - **Créditos y Abonos:** Seguimiento de cuentas activas y liquidadas, abonos parciales/totales, ajustes con validación no negativa e historial de movimientos.
+   - **Analítica (`matplotlib`) y Descarga de Tickets:** Gráficas embebidas (ingresos por día, top productos, métodos de pago) y descarga de tickets `.txt` tanto al momento de cobrar como desde el historial de ventas.
 
 ---
 

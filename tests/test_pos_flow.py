@@ -15,6 +15,7 @@ from repositories.sales_repository import SalesRepository
 from services.pricing_service import PricingService
 from services.inventory_service import InventoryService
 from services.pos_service import POSService
+from models.product import ProductType
 from models.sale import PaymentMethod
 
 
@@ -102,6 +103,52 @@ class TestPOSFlow(unittest.TestCase):
         removed = self.pos_service.remove_from_cart(0)
         self.assertTrue(removed)
         self.assertEqual(len(self.pos_service.cart), 0)
+
+    def test_receipt_wraps_long_names_and_notes_without_cutting_words(self):
+        """Verifica que nombres largos, familia olfativa y notas no se corten a mitad de palabra."""
+        long_id = self.inventory_service.register_product(
+            sku="FRAG-LONG-01",
+            name="Extraordinaria Fragancia Nocturna Edicion Especial Coleccionista",
+            brand="Vellor",
+            category=ProductType.FRAGRANCE_SEALED,
+            unit_price=300.00,
+            olfactory_family="Ámbar / Oriental Especiada",
+            stock_units=3,
+            bottle_capacity_ml=100.0,
+        )
+        prod = self.product_repo.get_product_by_id(long_id)
+        self.pos_service.add_to_cart(prod, quantity=1)
+        sale = self.pos_service.checkout(
+            PaymentMethod.CASH,
+            notes="Entrega especial en recepcion principal para cliente distinguido",
+        )
+        receipt = self.pos_service.format_receipt_text(sale)
+
+        # Palabras completas deben permanecer intactas sin partirse
+        for intact_word in (
+            "Extraordinaria",
+            "Coleccionista",
+            "Especiada",
+            "recepcion",
+            "distinguido",
+        ):
+            self.assertIn(intact_word, receipt)
+
+        # Ninguna línea debe superar 56 caracteres de ancho de ticket
+        for line in receipt.splitlines():
+            self.assertLessEqual(len(line), 56, f"Línea excede 56 chars: {line!r}")
+
+    def test_save_receipt_to_custom_download_path(self):
+        """Verifica descarga/exportación de ticket a una ruta personalizada."""
+        p = self.product_repo.get_product_by_sku("FRAG-SELL-01")
+        self.pos_service.add_to_cart(p, quantity=1)
+        sale = self.pos_service.checkout(PaymentMethod.CARD)
+        receipt_text = self.pos_service.format_receipt_text(sale)
+
+        custom_dest = Path(self.temp_dir.name) / "descargas" / f"Ticket_{sale.receipt_number}.txt"
+        saved = self.pos_service.save_receipt_to_path(receipt_text, custom_dest)
+        self.assertTrue(saved.exists())
+        self.assertEqual(saved.read_text(encoding="utf-8"), receipt_text)
 
 
 if __name__ == "__main__":

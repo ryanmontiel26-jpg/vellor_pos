@@ -19,6 +19,13 @@ class ReportingService:
         """Obtiene métricas de ventas para una fecha específica (hoy por defecto)."""
         return self.sales_repo.get_daily_sales_summary(target_date)
 
+    def get_analytics_charts_data(self, days: Optional[int] = None, target_date: Optional[str] = None) -> dict:
+        """Obtiene datos preparados para las gráficas de ventas (ingresos, top productos, métodos)."""
+        raw = self.sales_repo.get_analytics_data(days=days, target_date=target_date)
+        for item in raw["payment_distribution"]:
+            item["label"] = self._translate_payment(item["method"])
+        return raw
+
     @staticmethod
     def _translate_category(cat_key: str) -> str:
         try:

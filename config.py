@@ -20,6 +20,20 @@ INSTALLMENT_MIN_AMOUNT_MXN = 500.0  # Solo compras estrictamente mayores a $500.
 INSTALLMENT_SURCHARGE_RATE = 0.15   # Recargo automático del 15%
 INSTALLMENT_MAX_MONTHS = 3          # Máximo 3 meses (1, 2 o 3)
 
+# Familias Olfativas predeterminadas (permite también valores personalizados)
+OLFACTORY_FAMILIES = [
+    "Amaderada",
+    "Ámbar / Oriental",
+    "Fresca / Cítrica",
+    "Aromática",
+    "Gourmand",
+    "Floral",
+    "Cuero",
+    "Acuática",
+    "Especiada",
+    "N/A",
+]
+
 # Umbrales para Alertas de Stock Bajo
 LOW_STOCK_THRESHOLD_UNITS = 2       # Botellas selladas
 LOW_STOCK_THRESHOLD_ML = 15.0       # Mililitros restantes en botella madre

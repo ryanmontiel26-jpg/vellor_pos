@@ -42,6 +42,7 @@ class Product:
     brand: str
     category: ProductType
     unit_price: float
+    olfactory_family: str = "N/A"
     stock_units: int = 0
     stock_ml: float = 0.0
     bottle_capacity_ml: Optional[float] = None

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS products (
     name TEXT NOT NULL,
     brand TEXT NOT NULL,
     category TEXT NOT NULL CHECK (category IN ('FRAGRANCE_SEALED', 'FRAGRANCE_DECANT', 'FOOTWEAR')),
+    olfactory_family TEXT NOT NULL DEFAULT 'N/A',
     unit_price REAL NOT NULL CHECK (unit_price >= 0),
     stock_units INTEGER DEFAULT 0 CHECK (stock_units >= 0),
     stock_ml REAL DEFAULT 0.0 CHECK (stock_ml >= 0.0),
@@ -80,9 +81,40 @@ CREATE TABLE IF NOT EXISTS sale_items (
     FOREIGN KEY (product_id) REFERENCES products(id)
 );
 
+-- 6. Credit / Installment Accounts Table
+CREATE TABLE IF NOT EXISTS credit_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER UNIQUE NOT NULL,
+    receipt_number TEXT NOT NULL,
+    customer_name TEXT NOT NULL DEFAULT 'Cliente General',
+    original_total REAL NOT NULL CHECK (original_total >= 0),
+    remaining_balance REAL NOT NULL CHECK (remaining_balance >= 0),
+    installment_months INTEGER NOT NULL CHECK (installment_months >= 1 AND installment_months <= 3),
+    monthly_payment REAL NOT NULL CHECK (monthly_payment >= 0),
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'SETTLED')),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+);
+
+-- 7. Credit Account Movement History Table (Audit Log)
+CREATE TABLE IF NOT EXISTS credit_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    credit_account_id INTEGER NOT NULL,
+    action_type TEXT NOT NULL CHECK (action_type IN ('OPENING', 'PAYMENT', 'SURCHARGE', 'DISCOUNT', 'ADJUSTMENT', 'STATUS_CHANGE')),
+    amount_delta REAL NOT NULL,
+    previous_balance REAL NOT NULL CHECK (previous_balance >= 0),
+    new_balance REAL NOT NULL CHECK (new_balance >= 0),
+    note TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (credit_account_id) REFERENCES credit_accounts(id) ON DELETE CASCADE
+);
+
 -- Indexes for fast lookups
 CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
 CREATE INDEX IF NOT EXISTS idx_footwear_product_size ON footwear_sizes(product_id, size);
 CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);
 CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
+CREATE INDEX IF NOT EXISTS idx_credit_status ON credit_accounts(status);
+CREATE INDEX IF NOT EXISTS idx_credit_movements_account ON credit_movements(credit_account_id);

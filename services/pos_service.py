@@ -1,8 +1,9 @@
 """Servicio POS: gestión del carrito, transacciones de cobro y generación de tickets."""
 
 import random
+import textwrap
 from datetime import datetime
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 from pathlib import Path
 
 import config
@@ -205,10 +206,26 @@ class POSService:
         self.clear_cart()
         return sale
 
+    @staticmethod
+    def _wrap_text(text: str, width: int, initial_indent: str = "", subsequent_indent: str = "") -> List[str]:
+        """Envuelve texto largo sin partir palabras a la mitad."""
+        clean = " ".join((text or "").split())
+        if not clean:
+            return []
+        return textwrap.wrap(
+            clean,
+            width=width,
+            initial_indent=initial_indent,
+            subsequent_indent=subsequent_indent,
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+
     def format_receipt_text(self, sale: Sale) -> str:
-        """Genera un ticket de venta limpio en texto monoespaciado en español."""
-        divider = "=" * 56
-        subdivider = "-" * 56
+        """Genera un ticket de venta limpio en texto monoespaciado sin cortes de palabra."""
+        ticket_width = 56
+        divider = "=" * ticket_width
+        subdivider = "-" * ticket_width
         date_display = (
             sale.created_at.strftime("%Y-%m-%d %H:%M:%S")
             if sale.created_at
@@ -219,24 +236,48 @@ class POSService:
         if sale.payment_method == PaymentMethod.INSTALLMENTS and sale.installment_months:
             payment_label = f"A meses ({sale.installment_months} mes{'es' if sale.installment_months > 1 else ''})"
 
-        lines = [
+        lines = [divider]
+        for header_line in (
+            config.STORE_NAME,
+            config.STORE_SLOGAN,
+            config.STORE_ADDRESS,
+            f"Tel: {config.STORE_PHONE}",
+        ):
+            for wrapped in self._wrap_text(header_line, ticket_width):
+                lines.append(wrapped.center(ticket_width))
+
+        lines.extend([
             divider,
-            f"{config.STORE_NAME:^56}",
-            f"{config.STORE_SLOGAN:^56}",
-            f"{config.STORE_ADDRESS:^56}",
-            f"Tel: {config.STORE_PHONE}".center(56),
-            divider,
-            f"Folio Ticket: {sale.receipt_number:<19} Fecha: {date_display[:16]}",
+            f"Folio Ticket: {sale.receipt_number:<18} Fecha: {date_display[:16]}",
             f"Método Pago:  {payment_label:<30}",
             divider,
             f"{'Artículo / Variante':<28} {'Cant.':>6} {'Precio':>9} {'Importe':>9}",
             subdivider,
-        ]
+        ])
 
         for item in sale.items:
-            lines.append(f"{item.product_name:<56}")
+            for name_line in self._wrap_text(item.product_name, ticket_width):
+                lines.append(name_line)
+
+            # Mostrar familia olfativa cuando aplique (fragancias / decants)
+            if self.product_repo is not None:
+                prod = self.product_repo.get_product_by_id(item.product_id)
+                if prod and prod.olfactory_family and prod.olfactory_family != "N/A":
+                    for fam_line in self._wrap_text(
+                        f"Familia olfativa: {prod.olfactory_family}",
+                        ticket_width,
+                        initial_indent="  ",
+                        subsequent_indent="  ",
+                    ):
+                        lines.append(fam_line)
+
             qty_str = f"{item.quantity:.1f}ml" if item.category == ProductType.FRAGRANCE_DECANT.value else f"{int(item.quantity)}"
-            lines.append(f"  {item.variant_info:<26} {qty_str:>6} ${item.unit_price:>8.2f} ${item.line_subtotal:>8.2f}")
+            variant_lines = self._wrap_text(item.variant_info, width=26) or [""]
+            lines.append(
+                f"  {variant_lines[0]:<26} {qty_str:>6} ${item.unit_price:>8.2f} ${item.line_subtotal:>8.2f}"
+            )
+            for extra_var in variant_lines[1:]:
+                lines.append(f"  {extra_var}")
 
             if item.line_discount > 0:
                 lines.append(f"  * Descuento por Volumen/Pares:         -${item.line_discount:>8.2f}")
@@ -248,7 +289,12 @@ class POSService:
 
         if sale.discount_total > 0:
             promo_note = f" (incl. {sale.promo_code})" if sale.promo_code else ""
-            lines.append(f"{'Total Descuentos' + promo_note + ':':<44} -${sale.discount_total:>9.2f}")
+            discount_label = f"Total Descuentos{promo_note}:"
+            if len(discount_label) <= 44:
+                lines.append(f"{discount_label:<44} -${sale.discount_total:>9.2f}")
+            else:
+                lines.extend(self._wrap_text(discount_label, ticket_width))
+                lines.append(f"{'':<44} -${sale.discount_total:>9.2f}")
 
         if sale.surcharge_total > 0:
             lines.append(f"{'Recargo Pago a Meses (+15%):':<44} +${sale.surcharge_total:>9.2f}")
@@ -259,28 +305,43 @@ class POSService:
         ])
 
         if sale.payment_method == PaymentMethod.INSTALLMENTS and sale.installment_months and sale.monthly_payment:
-            lines.append(
-                f"{f'Plan ({sale.installment_months}x pagos mensuales):':<44} ${sale.monthly_payment:>10.2f}"
-            )
+            plan_label = f"Plan ({sale.installment_months}x pagos mensuales):"
+            lines.append(f"{plan_label:<44} ${sale.monthly_payment:>10.2f}")
 
         lines.append(divider)
 
         if sale.notes:
-            lines.append(f"Notas: {sale.notes}")
+            lines.extend(
+                self._wrap_text(
+                    sale.notes,
+                    width=ticket_width,
+                    initial_indent="Notas: ",
+                    subsequent_indent="       ",
+                )
+            )
 
-        lines.extend([
-            "",
-            "¡Gracias por tu compra en Vellor!".center(56),
-            "Decants extraídos al momento 100% originales.".center(56),
-            "Calzado garantizado auténtico (Deadstock).".center(56),
-            divider,
-        ])
+        lines.append("")
+        for footer_line in (
+            "¡Gracias por tu compra en Vellor!",
+            "Decants extraídos al momento 100% originales.",
+            "Calzado garantizado auténtico (Deadstock).",
+        ):
+            for wrapped in self._wrap_text(footer_line, ticket_width):
+                lines.append(wrapped.center(ticket_width))
+        lines.append(divider)
 
         return "\n".join(lines)
 
     def save_receipt_file(self, receipt_number: str, content: str) -> Path:
         """Guarda el ticket en texto dentro del directorio receipts/."""
         file_path = config.RECEIPTS_DIR / f"{receipt_number}.txt"
-        with open(file_path, "w", encoding="utf-8") as f:
+        return self.save_receipt_to_path(content, file_path)
+
+    @staticmethod
+    def save_receipt_to_path(content: str, destination_path: Union[str, Path]) -> Path:
+        """Exporta el contenido del ticket a una ruta específica elegida por el usuario."""
+        target = Path(destination_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
             f.write(content)
-        return file_path
+        return target

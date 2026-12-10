@@ -148,6 +148,47 @@ class TestInventoryAtomic(unittest.TestCase):
         self.assertIsNotNone(created)
         self.assertEqual(created.stock_units, 6)
 
+    def test_update_product_price_preserves_history_and_updates_new_sales(self):
+        """Verifica actualización de precio sin duplicar producto ni alterar ventas pasadas."""
+        initial_count = len(self.inventory_service.get_catalog())
+        product = self.product_repo.get_product_by_sku("FRAG-SELL-01")  # $340.00
+        self.assertEqual(product.unit_price, 340.00)
+
+        # 1. Registrar venta histórica al precio original ($340.00)
+        self.pos_service.add_to_cart(product, quantity=1)
+        old_sale = self.pos_service.checkout(PaymentMethod.CASH)
+        self.assertEqual(old_sale.final_total, 340.00)
+
+        # 2. Actualizar precio a $399.50 MXN
+        updated, prev_price = self.inventory_service.update_product_price(product.id, 399.50)
+        self.assertEqual(prev_price, 340.00)
+        self.assertEqual(updated.unit_price, 399.50)
+        self.assertEqual(len(self.inventory_service.get_catalog()), initial_count)
+
+        # 3. Venta histórica debe permanecer intacta en $340.00
+        loaded_old = self.sales_repo.get_sale_by_receipt(old_sale.receipt_number)
+        self.assertEqual(loaded_old.final_total, 340.00)
+        self.assertEqual(loaded_old.items[0].unit_price, 340.00)
+
+        # 4. Nueva venta debe usar el precio actualizado ($399.50)
+        self.pos_service.add_to_cart(updated, quantity=1)
+        new_sale = self.pos_service.checkout(PaymentMethod.CARD)
+        self.assertEqual(new_sale.final_total, 399.50)
+        self.assertEqual(new_sale.items[0].unit_price, 399.50)
+
+    def test_update_product_price_rejects_invalid_values(self):
+        """Rechaza precios vacíos, texto, cero, negativos, NaN/inf o ID inexistente."""
+        product = self.product_repo.get_product_by_sku("FRAG-SELL-01")
+        for bad_val in ("", "abc", 0, -25.0, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                self.inventory_service.update_product_price(product.id, bad_val)
+
+        # El precio original no debe haber cambiado
+        self.assertEqual(self.product_repo.get_product_by_id(product.id).unit_price, 340.00)
+
+        with self.assertRaises(ValueError):
+            self.inventory_service.update_product_price(999999, 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

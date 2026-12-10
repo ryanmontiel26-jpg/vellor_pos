@@ -2,6 +2,7 @@
 from models.product import Product, ProductType, FootwearSize
 from models.discount import DiscountRule, DiscountType
 from models.sale import CartItem, Sale, SaleItem, PaymentMethod
+from models.credit import CreditAccount, CreditMovement, CreditStatus, CreditActionType
 
 __all__ = [
     "Product",
@@ -13,4 +14,8 @@ __all__ = [
     "Sale",
     "SaleItem",
     "PaymentMethod",
+    "CreditAccount",
+    "CreditMovement",
+    "CreditStatus",
+    "CreditActionType",
 ]

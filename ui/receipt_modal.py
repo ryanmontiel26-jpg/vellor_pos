@@ -1,10 +1,14 @@
-"""Ventana modal para visualizar y exportar el ticket de venta."""
+"""Ventana modal para visualizar, copiar y descargar tickets de venta."""
 
 import os
 import subprocess
 import tkinter as tk
-from tkinter import messagebox
+from pathlib import Path
+from tkinter import filedialog, messagebox
+from typing import Optional
+
 import config
+from services.pos_service import POSService
 from ui.theme import (
     BORDER_SUBTLE, FONT_BODY, FONT_MONO, FONT_TITLE,
     PRIMARY, SURFACE, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
@@ -12,12 +16,37 @@ from ui.theme import (
 )
 
 
+def download_receipt_dialog(parent: tk.Misc, receipt_text: str, receipt_number: str) -> Optional[Path]:
+    """Abre un selector de guardado y descarga el ticket como archivo .txt."""
+    downloads_dir = Path.home() / "Downloads"
+    initial_dir = str(downloads_dir if downloads_dir.exists() else config.RECEIPTS_DIR)
+
+    selected_path = filedialog.asksaveasfilename(
+        parent=parent,
+        title=f"Descargar Ticket • {receipt_number}",
+        initialdir=initial_dir,
+        initialfile=f"Ticket_{receipt_number}.txt",
+        defaultextension=".txt",
+        filetypes=[("Archivo de texto (*.txt)", "*.txt"), ("Todos los archivos", "*.*")],
+    )
+    if not selected_path:
+        return None
+
+    saved_path = POSService.save_receipt_to_path(receipt_text, selected_path)
+    messagebox.showinfo(
+        "Ticket Descargado",
+        f"El ticket {receipt_number} se descargó correctamente en:\n{saved_path}",
+        parent=parent,
+    )
+    return saved_path
+
+
 class ReceiptModal(tk.Toplevel):
     def __init__(self, parent: tk.Misc, receipt_text: str, receipt_number: str):
         super().__init__(parent)
         self.title(f"Ticket de Venta • {receipt_number}")
-        self.geometry("620x700")
-        self.minsize(540, 580)
+        self.geometry("680x740")
+        self.minsize(580, 600)
         self.transient(parent.winfo_toplevel())
         self.grab_set()
 
@@ -38,7 +67,7 @@ class ReceiptModal(tk.Toplevel):
 
         # Encabezado limpio
         header = tk.Frame(self, bg=SURFACE, padx=20, pady=16)
-        header.pack(fill="x")
+        header.pack(side="top", fill="x")
 
         tk.Label(
             header,
@@ -49,46 +78,23 @@ class ReceiptModal(tk.Toplevel):
         ).pack(anchor="w")
         tk.Label(
             header,
-            text=f"Ticket guardado en receipts/{self.receipt_number}.txt",
+            text=f"Copia local automática en receipts/{self.receipt_number}.txt",
             font=FONT_BODY,
             bg=SURFACE,
             fg=TEXT_MUTED,
         ).pack(anchor="w", pady=(2, 0))
 
-        # Visor monoespaciado con borde fino
-        text_wrap = tk.Frame(
-            self,
-            bg=SURFACE_ALT,
-            highlightbackground=BORDER_SUBTLE,
-            highlightthickness=1,
-            padx=2,
-            pady=2,
-        )
-        text_wrap.pack(fill="both", expand=True, padx=20, pady=(0, 12))
-
-        scrollbar = tk.Scrollbar(text_wrap, orient="vertical")
-        self.text_widget = tk.Text(
-            text_wrap,
-            font=FONT_MONO,
-            wrap="none",
-            yscrollcommand=scrollbar.set,
-            bg=SURFACE_ALT,
-            fg=TEXT_PRIMARY,
-            padx=16,
-            pady=14,
-            relief="flat",
-            bd=0,
-        )
-        scrollbar.config(command=self.text_widget.yview)
-        scrollbar.pack(side="right", fill="y")
-        self.text_widget.pack(side="left", fill="both", expand=True)
-
-        self.text_widget.insert("1.0", self.receipt_text)
-        self.text_widget.config(state="disabled")
-
-        # Botonera inferior
+        # Botonera inferior anclada abajo antes del visor expandible (seguro en HiDPI)
         btn_frame = tk.Frame(self, bg=SURFACE, padx=20, pady=14)
-        btn_frame.pack(fill="x")
+        btn_frame.pack(side="bottom", fill="x")
+
+        self.download_btn = create_flat_button(
+            btn_frame,
+            text="Descargar Ticket",
+            command=self._download_ticket,
+            variant="accent",
+        )
+        self.download_btn.pack(side="left", padx=(0, 8))
 
         create_flat_button(
             btn_frame,
@@ -99,7 +105,7 @@ class ReceiptModal(tk.Toplevel):
 
         create_flat_button(
             btn_frame,
-            text="Abrir Carpeta de Tickets",
+            text="Abrir Carpeta",
             command=self._open_receipts_folder,
             variant="secondary",
         ).pack(side="left")
@@ -111,6 +117,43 @@ class ReceiptModal(tk.Toplevel):
             variant="primary",
             padx=24,
         ).pack(side="right")
+
+        # Visor monoespaciado con borde fino
+        text_wrap = tk.Frame(
+            self,
+            bg=SURFACE_ALT,
+            highlightbackground=BORDER_SUBTLE,
+            highlightthickness=1,
+            padx=2,
+            pady=2,
+        )
+        text_wrap.pack(side="top", fill="both", expand=True, padx=20, pady=(0, 6))
+
+        scrollbar = tk.Scrollbar(text_wrap, orient="vertical")
+        self.text_widget = tk.Text(
+            text_wrap,
+            font=FONT_MONO,
+            wrap="word",
+            yscrollcommand=scrollbar.set,
+            bg=SURFACE_ALT,
+            fg=TEXT_PRIMARY,
+            padx=18,
+            pady=14,
+            relief="flat",
+            bd=0,
+        )
+        scrollbar.config(command=self.text_widget.yview)
+        scrollbar.pack(side="right", fill="y")
+        self.text_widget.pack(side="left", fill="both", expand=True)
+
+        self.text_widget.insert("1.0", self.receipt_text)
+        self.text_widget.config(state="disabled")
+
+    def _download_ticket(self):
+        try:
+            download_receipt_dialog(self, self.receipt_text, self.receipt_number)
+        except Exception as e:
+            messagebox.showerror("Error al Descargar", str(e), parent=self)
 
     def _copy_to_clipboard(self):
         self.clipboard_clear()

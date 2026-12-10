@@ -165,6 +165,26 @@ class SalesRepository:
                         )
                     )
 
+                # 4. Si la venta es a meses / crédito, abrir cuenta a crédito con movimiento inicial
+                if payment_method == PaymentMethod.INSTALLMENTS:
+                    months = installment_months or 1
+                    monthly = monthly_payment if monthly_payment is not None else round(final_total / months, 2)
+                    customer_name = (notes or "").strip() or "Cliente General"
+                    cursor.execute(
+                        """INSERT INTO credit_accounts (
+                               sale_id, receipt_number, customer_name, original_total, remaining_balance,
+                               installment_months, monthly_payment, status, created_at, updated_at
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)""",
+                        (sale_id, receipt_number, customer_name, final_total, final_total, months, monthly, local_ts, local_ts),
+                    )
+                    credit_id = cursor.lastrowid
+                    cursor.execute(
+                        """INSERT INTO credit_movements (
+                               credit_account_id, action_type, amount_delta, previous_balance, new_balance, note, created_at
+                           ) VALUES (?, 'OPENING', ?, 0.0, ?, ?, ?)""",
+                        (credit_id, final_total, final_total, f"Apertura plan {months} mes{'es' if months > 1 else ''} (+15%)", local_ts),
+                    )
+
             return Sale(
                 id=sale_id,
                 receipt_number=receipt_number,
@@ -348,4 +368,80 @@ class SalesRepository:
             "payment_methods": payment_breakdown,
             "categories": category_breakdown,
             "top_selling_items": top_items,
+        }
+
+    def get_analytics_data(self, days: Optional[int] = None, target_date: Optional[str] = None) -> dict:
+        """Obtiene series históricas y agregados para gráficas de analítica en matplotlib."""
+        conn = get_connection(self.db_path)
+        cursor = conn.cursor()
+
+        where_clause = "1=1"
+        params: list = []
+        if target_date:
+            where_clause = "DATE(created_at) = DATE(?)"
+            params.append(target_date)
+        elif days is not None and days > 0:
+            where_clause = "DATE(created_at) >= DATE('now', 'localtime', ?)"
+            params.append(f"-{days - 1} days")
+
+        # 1. Ingresos por día
+        cursor.execute(
+            f"""SELECT DATE(created_at) as sale_day,
+                       COUNT(*) as tx_count,
+                       COALESCE(SUM(final_total), 0.0) as revenue
+                FROM sales
+                WHERE {where_clause}
+                GROUP BY DATE(created_at)
+                ORDER BY DATE(created_at) ASC""",
+            params,
+        )
+        revenue_series = [
+            {"date": r["sale_day"], "tx_count": r["tx_count"], "revenue": round(r["revenue"], 2)}
+            for r in cursor.fetchall()
+        ]
+
+        # 2. Productos más vendidos (por ingreso y unidades)
+        item_where = where_clause.replace("created_at", "s.created_at")
+        cursor.execute(
+            f"""SELECT si.product_name,
+                       SUM(si.quantity) as total_qty,
+                       COALESCE(SUM(si.line_total), 0.0) as total_revenue
+                FROM sale_items si
+                JOIN sales s ON si.sale_id = s.id
+                WHERE {item_where}
+                GROUP BY si.product_id, si.product_name
+                ORDER BY total_revenue DESC, total_qty DESC
+                LIMIT 6""",
+            params,
+        )
+        top_products = [
+            {
+                "product_name": r["product_name"],
+                "total_qty": round(r["total_qty"], 2),
+                "total_revenue": round(r["total_revenue"], 2),
+            }
+            for r in cursor.fetchall()
+        ]
+
+        # 3. Distribución por método de pago
+        cursor.execute(
+            f"""SELECT payment_method,
+                       COUNT(*) as tx_count,
+                       COALESCE(SUM(final_total), 0.0) as total
+                FROM sales
+                WHERE {where_clause}
+                GROUP BY payment_method
+                ORDER BY total DESC""",
+            params,
+        )
+        payment_breakdown = [
+            {"method": r["payment_method"], "count": r["tx_count"], "total": round(r["total"], 2)}
+            for r in cursor.fetchall()
+        ]
+
+        conn.close()
+        return {
+            "revenue_over_time": revenue_series,
+            "top_products": top_products,
+            "payment_distribution": payment_breakdown,
         }

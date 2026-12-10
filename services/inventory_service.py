@@ -1,5 +1,6 @@
 """Servicio de gestión de inventario, altas de productos y validación de existencias."""
 
+import math
 from typing import List, Optional, Tuple
 from models.product import Product, ProductType
 from repositories.product_repository import ProductRepository
@@ -24,6 +25,7 @@ class InventoryService:
         brand: str,
         category: ProductType,
         unit_price: float,
+        olfactory_family: str = "N/A",
         stock_units: int = 0,
         stock_ml: float = 0.0,
         bottle_capacity_ml: Optional[float] = None,
@@ -34,6 +36,10 @@ class InventoryService:
             raise ValueError("SKU, nombre y marca son obligatorios.")
         if unit_price <= 0:
             raise ValueError("El precio unitario debe ser mayor a cero.")
+        if category != ProductType.FOOTWEAR and not (olfactory_family or "").strip():
+            olfactory_family = "N/A"
+        if category == ProductType.FOOTWEAR and not (olfactory_family or "").strip():
+            olfactory_family = "N/A"
         if self.product_repo.get_product_by_sku(sku):
             raise ValueError(f"Ya existe un producto registrado con el SKU '{sku}'.")
 
@@ -43,6 +49,7 @@ class InventoryService:
             brand=brand,
             category=category,
             unit_price=unit_price,
+            olfactory_family=olfactory_family,
             stock_units=stock_units,
             stock_ml=stock_ml,
             bottle_capacity_ml=bottle_capacity_ml,
@@ -119,6 +126,37 @@ class InventoryService:
                 raise ValueError("Debes especificar la talla al reabastecer calzado.")
             return self.product_repo.restock_footwear_size(product_id, size, int(quantity))
         return False
+
+    def update_product_price(self, product_id: int, new_price: float) -> Tuple[Product, float]:
+        """Valida y actualiza el precio de un producto existente.
+
+        Returns:
+            Tuple[Product, float]: (producto_actualizado, precio_anterior)
+        """
+        try:
+            numeric_price = float(new_price)
+        except (TypeError, ValueError):
+            raise ValueError("Ingresa un precio numérico válido en MXN.")
+
+        if not math.isfinite(numeric_price) or numeric_price <= 0:
+            raise ValueError("El nuevo precio debe ser un número positivo mayor a $0.00 MXN.")
+
+        rounded_price = round(numeric_price, 2)
+        if rounded_price <= 0:
+            raise ValueError("El nuevo precio debe ser al menos $0.01 MXN.")
+
+        existing = self.product_repo.get_product_by_id(product_id)
+        if not existing:
+            raise ValueError(f"No se encontró el producto con ID {product_id}.")
+
+        previous_price = existing.unit_price
+        updated = self.product_repo.update_product_price(product_id, rounded_price)
+        if not updated:
+            raise ValueError("No se pudo actualizar el precio del producto.")
+
+        refreshed = self.product_repo.get_product_by_id(product_id)
+        assert refreshed is not None
+        return refreshed, previous_price
 
     def get_low_stock_alerts(self) -> List[dict]:
         """Devuelve la lista de productos que están por debajo o en el umbral de stock bajo."""

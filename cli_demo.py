@@ -30,14 +30,17 @@ def print_banner():
 def display_catalog(inventory_service: InventoryService):
     print("\n--- CATÁLOGO DE INVENTARIO ACTUAL ---")
     products = inventory_service.get_catalog()
-    print(f"{'ID':<4} {'SKU':<16} {'Marca':<18} {'Producto':<28} {'Categoría':<18} {'Precio':<10} {'Existencias'}")
-    print("-" * 115)
+    print(f"{'ID':<4} {'SKU':<16} {'Marca':<18} {'Producto':<34} {'Familia Olfativa':<18} {'Categoría':<16} {'Precio':<10} {'Existencias'}")
+    print("-" * 140)
     for p in products:
         stock_str = p.stock_summary
         if p.is_low_stock():
             stock_str += " [STOCK BAJO]"
-        print(f"{p.id:<4} {p.sku:<16} {p.brand:<18} {p.name[:26]:<28} {p.category.display_name:<18} {p.formatted_price:<10} {stock_str}")
-    print("-" * 115)
+        print(
+            f"{p.id:<4} {p.sku:<16} {p.brand:<18} {p.name:<34} {p.olfactory_family:<18} "
+            f"{p.category.display_name:<16} {p.formatted_price:<10} {stock_str}"
+        )
+    print("-" * 140)
 
 
 def run_cli_demo():

@@ -74,18 +74,18 @@ class POSView(ttk.Frame):
         self._build_cart_panel(right_col)
 
     def _build_catalog_panel(self, parent: ttk.Frame):
-        """Panel izquierdo: búsqueda, tabla de productos y configurador de variante."""
+        """Panel izquierdo: tabla de productos primero, filtros (incl. familia olfativa) y variantes."""
         catalog_card = create_card(parent, padding=16)
         catalog_card.pack(fill="both", expand=True)
         body = catalog_card.body
 
-        # Título + Filtros
+        # 1. Encabezado de Productos primero
         top_row = tk.Frame(body, bg=SURFACE)
-        top_row.pack(fill="x", pady=(0, 12))
+        top_row.pack(fill="x", pady=(0, 8))
 
         tk.Label(
             top_row,
-            text="Catálogo de Productos",
+            text="Productos (Catálogo)",
             font=FONT_TITLE,
             bg=SURFACE,
             fg=TEXT_PRIMARY,
@@ -101,32 +101,45 @@ class POSView(ttk.Frame):
             font=FONT_SMALL_BOLD,
         ).pack(side="right")
 
+        # Filtros compactos de Categoría, Familia Olfativa y Búsqueda
         filter_row = tk.Frame(body, bg=SURFACE)
-        filter_row.pack(fill="x", pady=(0, 10))
+        filter_row.pack(fill="x", pady=(0, 8))
 
-        tk.Label(filter_row, text="Categoría:", font=FONT_SMALL_BOLD, bg=SURFACE, fg=TEXT_MUTED).pack(side="left", padx=(0, 6))
+        tk.Label(filter_row, text="Tipo:", font=FONT_SMALL_BOLD, bg=SURFACE, fg=TEXT_MUTED).pack(side="left", padx=(0, 4))
         self.category_var = tk.StringVar(value="Todas las categorías")
         cat_combo = ttk.Combobox(
             filter_row,
             textvariable=self.category_var,
             values=list(CATEGORY_LABEL_TO_ENUM.keys()),
             state="readonly",
-            width=20,
+            width=18,
         )
-        cat_combo.pack(side="left", padx=(0, 14))
+        cat_combo.pack(side="left", padx=(0, 10))
         cat_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_catalog())
 
-        tk.Label(filter_row, text="Buscar:", font=FONT_SMALL_BOLD, bg=SURFACE, fg=TEXT_MUTED).pack(side="left", padx=(0, 6))
+        tk.Label(filter_row, text="Familia Olfativa:", font=FONT_SMALL_BOLD, bg=SURFACE, fg=TEXT_MUTED).pack(side="left", padx=(0, 4))
+        self.olfactory_var = tk.StringVar(value="Todas")
+        self.olfactory_combo = ttk.Combobox(
+            filter_row,
+            textvariable=self.olfactory_var,
+            values=["Todas"] + config.OLFACTORY_FAMILIES,
+            state="readonly",
+            width=16,
+        )
+        self.olfactory_combo.pack(side="left", padx=(0, 10))
+        self.olfactory_combo.bind("<<ComboboxSelected>>", lambda e: self._apply_search_filter())
+
+        tk.Label(filter_row, text="Buscar:", font=FONT_SMALL_BOLD, bg=SURFACE, fg=TEXT_MUTED).pack(side="left", padx=(0, 4))
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *args: self._apply_search_filter())
         search_entry = ttk.Entry(filter_row, textvariable=self.search_var)
         search_entry.pack(side="left", fill="x", expand=True)
 
-        # Tabla Treeview
+        # 2. Tabla de Productos (ocupa la parte superior/central principal)
         table_wrap = tk.Frame(body, bg=SURFACE, highlightbackground=BORDER_SUBTLE, highlightthickness=1)
-        table_wrap.pack(fill="both", expand=True, pady=(0, 12))
+        table_wrap.pack(fill="both", expand=True, pady=(0, 10))
 
-        columns = ("sku", "brand", "name", "category", "price", "stock")
+        columns = ("sku", "brand", "name", "olfactory", "category", "price", "stock")
         self.catalog_tree = ttk.Treeview(
             table_wrap,
             columns=columns,
@@ -136,16 +149,18 @@ class POSView(ttk.Frame):
         self.catalog_tree.heading("sku", text="SKU")
         self.catalog_tree.heading("brand", text="Marca")
         self.catalog_tree.heading("name", text="Producto")
+        self.catalog_tree.heading("olfactory", text="Familia Olfativa")
         self.catalog_tree.heading("category", text="Tipo")
         self.catalog_tree.heading("price", text="Precio")
         self.catalog_tree.heading("stock", text="Existencias")
 
-        self.catalog_tree.column("sku", width=115, anchor="w")
-        self.catalog_tree.column("brand", width=130, anchor="w")
-        self.catalog_tree.column("name", width=190, anchor="w")
-        self.catalog_tree.column("category", width=120, anchor="center")
-        self.catalog_tree.column("price", width=85, anchor="e")
-        self.catalog_tree.column("stock", width=185, anchor="w")
+        self.catalog_tree.column("sku", width=105, anchor="w")
+        self.catalog_tree.column("brand", width=115, anchor="w")
+        self.catalog_tree.column("name", width=165, anchor="w")
+        self.catalog_tree.column("olfactory", width=120, anchor="center")
+        self.catalog_tree.column("category", width=110, anchor="center")
+        self.catalog_tree.column("price", width=75, anchor="e")
+        self.catalog_tree.column("stock", width=165, anchor="w")
 
         self.catalog_tree.tag_configure("even", background=SURFACE)
         self.catalog_tree.tag_configure("odd", background=SURFACE_ALT)
@@ -158,7 +173,7 @@ class POSView(ttk.Frame):
 
         self.catalog_tree.bind("<<TreeviewSelect>>", self._on_product_selected)
 
-        # Tarjeta inferior de selección de variante y cantidad
+        # 3. Tarjeta secundaria inferior de selección de variante y cantidad
         action_box = tk.Frame(
             body,
             bg=SURFACE_ALT,
@@ -411,23 +426,52 @@ class POSView(ttk.Frame):
         c_scroll.pack(side="right", fill="y")
 
     def refresh_catalog(self):
-        """Recarga el catálogo de productos desde SQLite."""
+        """Recarga el catálogo de productos desde SQLite y actualiza familias olfativas."""
         cat_label = self.category_var.get()
         filter_enum = CATEGORY_LABEL_TO_ENUM.get(cat_label)
         self.products_cache = self.inventory_service.get_catalog(filter_enum)
+
+        # Incluir familias olfativas personalizadas existentes en el filtro
+        all_families = list(config.OLFACTORY_FAMILIES)
+        for p in self.products_cache:
+            if p.olfactory_family and p.olfactory_family not in all_families:
+                all_families.append(p.olfactory_family)
+        self.olfactory_combo["values"] = ["Todas"] + all_families
+
+        # Si hay un producto seleccionado en pantalla, recargar su precio/stock actualizado
+        if self.selected_product is not None:
+            latest = self.inventory_service.get_product(self.selected_product.id)
+            if latest:
+                self.selected_product = latest
+                fam_badge = (
+                    f" • Familia: {latest.olfactory_family}"
+                    if latest.olfactory_family and latest.olfactory_family != "N/A"
+                    else ""
+                )
+                self.selected_item_label.config(
+                    text=f"{latest.brand} — {latest.name} ({latest.formatted_price}){fam_badge}",
+                    fg=PRIMARY,
+                )
+
         self._apply_search_filter()
 
     def _apply_search_filter(self):
-        """Filtra la tabla de catálogo en tiempo real."""
+        """Filtra la tabla de catálogo en tiempo real por texto y familia olfativa."""
         query = self.search_var.get().strip().lower()
-        if not query:
-            self._populate_catalog_tree(self.products_cache)
-            return
+        olfactory_filter = self.olfactory_var.get()
 
-        filtered = [
-            p for p in self.products_cache
-            if query in p.name.lower() or query in p.brand.lower() or query in p.sku.lower()
-        ]
+        filtered = self.products_cache
+        if olfactory_filter and olfactory_filter != "Todas":
+            filtered = [p for p in filtered if p.olfactory_family.lower() == olfactory_filter.lower()]
+
+        if query:
+            filtered = [
+                p for p in filtered
+                if query in p.name.lower()
+                or query in p.brand.lower()
+                or query in p.sku.lower()
+                or query in p.olfactory_family.lower()
+            ]
         self._populate_catalog_tree(filtered)
 
     def _populate_catalog_tree(self, products: list[Product]):
@@ -443,6 +487,7 @@ class POSView(ttk.Frame):
                     p.sku,
                     p.brand,
                     p.name,
+                    p.olfactory_family,
                     p.category.display_name,
                     p.formatted_price,
                     p.stock_summary,
@@ -463,8 +508,13 @@ class POSView(ttk.Frame):
         for widget in self.dynamic_controls_frame.winfo_children():
             widget.destroy()
 
+        fam_badge = (
+            f" • Familia: {self.selected_product.olfactory_family}"
+            if self.selected_product.olfactory_family and self.selected_product.olfactory_family != "N/A"
+            else ""
+        )
         self.selected_item_label.config(
-            text=f"{self.selected_product.brand} — {self.selected_product.name} ({self.selected_product.formatted_price})",
+            text=f"{self.selected_product.brand} — {self.selected_product.name} ({self.selected_product.formatted_price}){fam_badge}",
             fg=PRIMARY,
         )
         self.add_btn.config(state="normal")

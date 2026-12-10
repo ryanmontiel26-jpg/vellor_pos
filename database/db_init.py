@@ -15,14 +15,87 @@ def init_database(db_path: Optional[Union[str, Path]] = None, seed_sample_data: 
     with open(schema_file, "r", encoding="utf-8") as f:
         schema_sql = f.read()
 
-    with conn:
+    try:
         conn.executescript(schema_sql)
+        _migrate_products_table_if_needed(conn)
         _migrate_sales_table_if_needed(conn)
+        _repair_sale_items_fk_if_needed(conn)
+        _repair_credit_accounts_fk_if_needed(conn)
+        _repair_credit_movements_fk_if_needed(conn)
+        _backfill_credit_accounts_if_needed(conn)
+        conn.commit()
 
-    if seed_sample_data:
-        seed_data(conn)
+        if seed_sample_data:
+            seed_data(conn)
+    finally:
+        conn.close()
 
-    conn.close()
+
+_DEFAULT_OLFACTORY_BY_SKU = {
+    "FRAG-SELL-01": "Amaderada",
+    "FRAG-SELL-02": "Ámbar / Oriental",
+    "FRAG-SELL-03": "Ámbar / Oriental",
+    "FRAG-SELL-04": "Aromática",
+    "FRAG-SELL-05": "Ámbar / Oriental",
+    "DEC-ROUGE-540": "Ámbar / Oriental",
+    "DEC-AVENTUS": "Amaderada",
+    "DEC-SANTAL-33": "Amaderada",
+    "DEC-ANGEL-SH": "Gourmand",
+    "DEC-LAYTON": "Especiada",
+}
+
+
+def _migrate_products_table_if_needed(conn: sqlite3.Connection) -> None:
+    """Agrega la columna olfactory_family si falta y rellena los productos existentes."""
+    cursor = conn.cursor()
+    cursor.execute("PRAGMA table_info(products)")
+    columns = {row["name"] for row in cursor.fetchall()}
+
+    if "olfactory_family" not in columns:
+        cursor.execute("ALTER TABLE products ADD COLUMN olfactory_family TEXT NOT NULL DEFAULT 'N/A';")
+
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_olfactory ON products(olfactory_family);")
+
+    # Backfill seguro para fragancias existentes sin familia asignada
+    for sku, family in _DEFAULT_OLFACTORY_BY_SKU.items():
+        cursor.execute(
+            """UPDATE products
+               SET olfactory_family = ?
+               WHERE UPPER(sku) = UPPER(?) AND (olfactory_family IS NULL OR olfactory_family = '' OR olfactory_family = 'N/A')""",
+            (family, sku),
+        )
+
+
+def _backfill_credit_accounts_if_needed(conn: sqlite3.Connection) -> None:
+    """Crea cuentas a crédito para ventas previas a meses que aún no tengan registro."""
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT s.id, s.receipt_number, s.final_total, s.installment_months, s.monthly_payment, s.notes, s.created_at
+           FROM sales s
+           LEFT JOIN credit_accounts ca ON ca.sale_id = s.id
+           WHERE s.payment_method = 'INSTALLMENTS' AND ca.id IS NULL"""
+    )
+    missing = cursor.fetchall()
+    for row in missing:
+        months = row["installment_months"] or 1
+        final_total = float(row["final_total"])
+        monthly = float(row["monthly_payment"]) if row["monthly_payment"] is not None else round(final_total / months, 2)
+        customer = (row["notes"] or "").strip() or "Cliente General"
+        created_at = row["created_at"]
+        cursor.execute(
+            """INSERT INTO credit_accounts (
+                   sale_id, receipt_number, customer_name, original_total, remaining_balance,
+                   installment_months, monthly_payment, status, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)""",
+            (row["id"], row["receipt_number"], customer, final_total, final_total, months, monthly, created_at, created_at),
+        )
+        acc_id = cursor.lastrowid
+        cursor.execute(
+            """INSERT INTO credit_movements (
+                   credit_account_id, action_type, amount_delta, previous_balance, new_balance, note, created_at
+               ) VALUES (?, 'OPENING', ?, 0.0, ?, ?, ?)""",
+            (acc_id, final_total, final_total, f"Apertura plan {months} meses (migrado)", created_at),
+        )
 
 
 def _migrate_sales_table_if_needed(conn: sqlite3.Connection) -> None:
@@ -44,8 +117,10 @@ def _migrate_sales_table_if_needed(conn: sqlite3.Connection) -> None:
     )
 
     if needs_migration:
-        cursor.execute("PRAGMA foreign_keys = OFF;")
-        cursor.execute("PRAGMA legacy_alter_table = ON;")
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.execute("PRAGMA legacy_alter_table = ON;")
+        cursor = conn.cursor()
         cursor.execute("ALTER TABLE sales RENAME TO sales_legacy;")
         cursor.execute(
             """CREATE TABLE sales (
@@ -72,8 +147,9 @@ def _migrate_sales_table_if_needed(conn: sqlite3.Connection) -> None:
         )
         cursor.execute("DROP TABLE sales_legacy;")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);")
-        cursor.execute("PRAGMA legacy_alter_table = OFF;")
-        cursor.execute("PRAGMA foreign_keys = ON;")
+        conn.commit()
+        conn.execute("PRAGMA legacy_alter_table = OFF;")
+        conn.execute("PRAGMA foreign_keys = ON;")
 
     _repair_sale_items_fk_if_needed(conn)
 
@@ -89,8 +165,10 @@ def _repair_sale_items_fk_if_needed(conn: sqlite3.Connection) -> None:
     if "sales_legacy" not in row["sql"]:
         return
 
-    cursor.execute("PRAGMA foreign_keys = OFF;")
-    cursor.execute("PRAGMA legacy_alter_table = ON;")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    conn.execute("PRAGMA legacy_alter_table = ON;")
+    cursor = conn.cursor()
     cursor.execute("ALTER TABLE sale_items RENAME TO sale_items_repair;")
     cursor.execute(
         """CREATE TABLE sale_items (
@@ -118,8 +196,94 @@ def _repair_sale_items_fk_if_needed(conn: sqlite3.Connection) -> None:
     )
     cursor.execute("DROP TABLE sale_items_repair;")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);")
-    cursor.execute("PRAGMA legacy_alter_table = OFF;")
-    cursor.execute("PRAGMA foreign_keys = ON;")
+    conn.commit()
+    conn.execute("PRAGMA legacy_alter_table = OFF;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+
+
+def _repair_credit_accounts_fk_if_needed(conn: sqlite3.Connection) -> None:
+    """Repara credit_accounts si su FOREIGN KEY quedó apuntando a sales_legacy tras un RENAME."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='credit_accounts'")
+    row = cursor.fetchone()
+    if not row or not row["sql"] or "sales_legacy" not in row["sql"]:
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    conn.execute("PRAGMA legacy_alter_table = ON;")
+    cursor = conn.cursor()
+    cursor.execute("ALTER TABLE credit_accounts RENAME TO credit_accounts_repair;")
+    cursor.execute(
+        """CREATE TABLE credit_accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id INTEGER UNIQUE NOT NULL,
+            receipt_number TEXT NOT NULL,
+            customer_name TEXT NOT NULL DEFAULT 'Cliente General',
+            original_total REAL NOT NULL CHECK (original_total >= 0),
+            remaining_balance REAL NOT NULL CHECK (remaining_balance >= 0),
+            installment_months INTEGER NOT NULL CHECK (installment_months >= 1 AND installment_months <= 3),
+            monthly_payment REAL NOT NULL CHECK (monthly_payment >= 0),
+            status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'SETTLED')),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+        );"""
+    )
+    cursor.execute(
+        """INSERT INTO credit_accounts (id, sale_id, receipt_number, customer_name, original_total,
+                                         remaining_balance, installment_months, monthly_payment,
+                                         status, created_at, updated_at)
+           SELECT id, sale_id, receipt_number, customer_name, original_total,
+                  remaining_balance, installment_months, monthly_payment,
+                  status, created_at, updated_at
+           FROM credit_accounts_repair;"""
+    )
+    cursor.execute("DROP TABLE credit_accounts_repair;")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_credit_status ON credit_accounts(status);")
+    conn.commit()
+    conn.execute("PRAGMA legacy_alter_table = OFF;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+
+
+def _repair_credit_movements_fk_if_needed(conn: sqlite3.Connection) -> None:
+    """Repara credit_movements si su FOREIGN KEY quedó apuntando a credit_accounts_repair."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='credit_movements'")
+    row = cursor.fetchone()
+    if not row or not row["sql"] or "credit_accounts_repair" not in row["sql"]:
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    conn.execute("PRAGMA legacy_alter_table = ON;")
+    cursor = conn.cursor()
+    cursor.execute("ALTER TABLE credit_movements RENAME TO credit_movements_repair;")
+    cursor.execute(
+        """CREATE TABLE credit_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            credit_account_id INTEGER NOT NULL,
+            action_type TEXT NOT NULL CHECK (action_type IN ('OPENING', 'PAYMENT', 'SURCHARGE', 'DISCOUNT', 'ADJUSTMENT', 'STATUS_CHANGE')),
+            amount_delta REAL NOT NULL,
+            previous_balance REAL NOT NULL CHECK (previous_balance >= 0),
+            new_balance REAL NOT NULL CHECK (new_balance >= 0),
+            note TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (credit_account_id) REFERENCES credit_accounts(id) ON DELETE CASCADE
+        );"""
+    )
+    cursor.execute(
+        """INSERT INTO credit_movements (id, credit_account_id, action_type, amount_delta,
+                                         previous_balance, new_balance, note, created_at)
+           SELECT id, credit_account_id, action_type, amount_delta,
+                  previous_balance, new_balance, note, created_at
+           FROM credit_movements_repair;"""
+    )
+    cursor.execute("DROP TABLE credit_movements_repair;")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_credit_movements_account ON credit_movements(credit_account_id);")
+    conn.commit()
+    conn.execute("PRAGMA legacy_alter_table = OFF;")
+    conn.execute("PRAGMA foreign_keys = ON;")
 
 
 def seed_data(conn: sqlite3.Connection) -> None:
@@ -132,42 +296,42 @@ def seed_data(conn: sqlite3.Connection) -> None:
 
     # 1. Botellas de Perfume Selladas
     sealed_perfumes = [
-        ("FRAG-SELL-01", "Aventus (100ml EDP)", "Creed", "FRAGRANCE_SEALED", 340.00, 4, 0.0, 100.0),
-        ("FRAG-SELL-02", "Baccarat Rouge 540 (70ml Extrait)", "Maison Francis Kurkdjian", "FRAGRANCE_SEALED", 410.00, 3, 0.0, 70.0),
-        ("FRAG-SELL-03", "Tobacco Vanille (50ml EDP)", "Tom Ford", "FRAGRANCE_SEALED", 295.00, 2, 0.0, 50.0),
-        ("FRAG-SELL-04", "Bleu de Chanel (100ml Parfum)", "Chanel", "FRAGRANCE_SEALED", 185.00, 1, 0.0, 100.0),
-        ("FRAG-SELL-05", "Grand Soir (70ml EDP)", "Maison Francis Kurkdjian", "FRAGRANCE_SEALED", 245.00, 5, 0.0, 70.0),
+        ("FRAG-SELL-01", "Aventus (100ml EDP)", "Creed", "FRAGRANCE_SEALED", "Amaderada", 340.00, 4, 0.0, 100.0),
+        ("FRAG-SELL-02", "Baccarat Rouge 540 (70ml Extrait)", "Maison Francis Kurkdjian", "FRAGRANCE_SEALED", "Ámbar / Oriental", 410.00, 3, 0.0, 70.0),
+        ("FRAG-SELL-03", "Tobacco Vanille (50ml EDP)", "Tom Ford", "FRAGRANCE_SEALED", "Ámbar / Oriental", 295.00, 2, 0.0, 50.0),
+        ("FRAG-SELL-04", "Bleu de Chanel (100ml Parfum)", "Chanel", "FRAGRANCE_SEALED", "Aromática", 185.00, 1, 0.0, 100.0),
+        ("FRAG-SELL-05", "Grand Soir (70ml EDP)", "Maison Francis Kurkdjian", "FRAGRANCE_SEALED", "Ámbar / Oriental", 245.00, 5, 0.0, 70.0),
     ]
     cursor.executemany(
-        """INSERT INTO products (sku, name, brand, category, unit_price, stock_units, stock_ml, bottle_capacity_ml)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO products (sku, name, brand, category, olfactory_family, unit_price, stock_units, stock_ml, bottle_capacity_ml)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         sealed_perfumes,
     )
 
     # 2. Decants de Fragancias (Control por mililitros disponibles)
     decant_perfumes = [
-        ("DEC-ROUGE-540", "Baccarat Rouge 540 Decant", "Maison Francis Kurkdjian", "FRAGRANCE_DECANT", 5.50, 0, 65.0, 100.0),
-        ("DEC-AVENTUS", "Aventus Decant (Botella Madre)", "Creed", "FRAGRANCE_DECANT", 4.20, 0, 80.0, 100.0),
-        ("DEC-SANTAL-33", "Santal 33 Decant", "Le Labo", "FRAGRANCE_DECANT", 3.80, 0, 45.0, 100.0),
-        ("DEC-ANGEL-SH", "Angels' Share Decant", "By Kilian", "FRAGRANCE_DECANT", 4.80, 0, 12.0, 50.0),
-        ("DEC-LAYTON", "Layton Decant", "Parfums de Marly", "FRAGRANCE_DECANT", 3.50, 0, 75.0, 125.0),
+        ("DEC-ROUGE-540", "Baccarat Rouge 540 Decant", "Maison Francis Kurkdjian", "FRAGRANCE_DECANT", "Ámbar / Oriental", 5.50, 0, 65.0, 100.0),
+        ("DEC-AVENTUS", "Aventus Decant (Botella Madre)", "Creed", "FRAGRANCE_DECANT", "Amaderada", 4.20, 0, 80.0, 100.0),
+        ("DEC-SANTAL-33", "Santal 33 Decant", "Le Labo", "FRAGRANCE_DECANT", "Amaderada", 3.80, 0, 45.0, 100.0),
+        ("DEC-ANGEL-SH", "Angels' Share Decant", "By Kilian", "FRAGRANCE_DECANT", "Gourmand", 4.80, 0, 12.0, 50.0),
+        ("DEC-LAYTON", "Layton Decant", "Parfums de Marly", "FRAGRANCE_DECANT", "Especiada", 3.50, 0, 75.0, 125.0),
     ]
     cursor.executemany(
-        """INSERT INTO products (sku, name, brand, category, unit_price, stock_units, stock_ml, bottle_capacity_ml)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO products (sku, name, brand, category, olfactory_family, unit_price, stock_units, stock_ml, bottle_capacity_ml)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         decant_perfumes,
     )
 
     # 3. Calzado / Sneakers
     footwear_products = [
-        ("CALZ-DUNK-PANDA", "Dunk Low 'Panda'", "Nike", "FOOTWEAR", 125.00, 0, 0.0, None),
-        ("CALZ-AJ1-LOST", "Air Jordan 1 High OG 'Lost & Found'", "Jordan", "FOOTWEAR", 260.00, 0, 0.0, None),
-        ("CALZ-NB-9060", "9060 'Rain Cloud'", "New Balance", "FOOTWEAR", 155.00, 0, 0.0, None),
-        ("CALZ-YEEZY-350", "Yeezy Boost 350 V2 'Onyx'", "Adidas", "FOOTWEAR", 230.00, 0, 0.0, None),
+        ("CALZ-DUNK-PANDA", "Dunk Low 'Panda'", "Nike", "FOOTWEAR", "N/A", 125.00, 0, 0.0, None),
+        ("CALZ-AJ1-LOST", "Air Jordan 1 High OG 'Lost & Found'", "Jordan", "FOOTWEAR", "N/A", 260.00, 0, 0.0, None),
+        ("CALZ-NB-9060", "9060 'Rain Cloud'", "New Balance", "FOOTWEAR", "N/A", 155.00, 0, 0.0, None),
+        ("CALZ-YEEZY-350", "Yeezy Boost 350 V2 'Onyx'", "Adidas", "FOOTWEAR", "N/A", 230.00, 0, 0.0, None),
     ]
     cursor.executemany(
-        """INSERT INTO products (sku, name, brand, category, unit_price, stock_units, stock_ml, bottle_capacity_ml)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO products (sku, name, brand, category, olfactory_family, unit_price, stock_units, stock_ml, bottle_capacity_ml)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         footwear_products,
     )
 

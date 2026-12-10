@@ -80,19 +80,21 @@ class ProductRepository:
         brand: str,
         category: ProductType,
         unit_price: float,
+        olfactory_family: str = "N/A",
         stock_units: int = 0,
         stock_ml: float = 0.0,
         bottle_capacity_ml: Optional[float] = None,
         sizes: Optional[List[Tuple[str, int]]] = None,
     ) -> int:
         """Registra un nuevo producto (y sus tallas si es calzado) dentro de una transacción."""
+        family = (olfactory_family or "N/A").strip() or "N/A"
         conn = get_connection(self.db_path)
         with conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO products (sku, name, brand, category, unit_price, stock_units, stock_ml, bottle_capacity_ml)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (sku.strip().upper(), name.strip(), brand.strip(), category.value, unit_price, stock_units, stock_ml, bottle_capacity_ml),
+                """INSERT INTO products (sku, name, brand, category, olfactory_family, unit_price, stock_units, stock_ml, bottle_capacity_ml)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (sku.strip().upper(), name.strip(), brand.strip(), category.value, family, unit_price, stock_units, stock_ml, bottle_capacity_ml),
             )
             product_id = cursor.lastrowid
 
@@ -104,6 +106,22 @@ class ProductRepository:
                     )
         conn.close()
         return product_id
+
+    def update_product_price(self, product_id: int, new_price: float) -> bool:
+        """Actualiza el precio unitario de un producto existente sin alterar ventas históricas."""
+        rounded_price = round(float(new_price), 2)
+        if rounded_price <= 0:
+            raise ValueError("El precio unitario debe ser mayor a cero.")
+        conn = get_connection(self.db_path)
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE products SET unit_price = ? WHERE id = ?",
+                (rounded_price, product_id),
+            )
+            updated = cursor.rowcount > 0
+        conn.close()
+        return updated
 
     def restock_sealed_product(self, product_id: int, quantity: int) -> bool:
         """Incrementa unidades en stock para perfumes sellados."""
@@ -219,12 +237,15 @@ class ProductRepository:
         ]
 
     def _map_row_to_product(self, row: sqlite3.Row) -> Product:
+        keys = row.keys()
+        olfactory = row["olfactory_family"] if "olfactory_family" in keys and row["olfactory_family"] else "N/A"
         return Product(
             id=row["id"],
             sku=row["sku"],
             name=row["name"],
             brand=row["brand"],
             category=ProductType(row["category"]),
+            olfactory_family=olfactory,
             unit_price=float(row["unit_price"]),
             stock_units=int(row["stock_units"]),
             stock_ml=float(row["stock_ml"]),
